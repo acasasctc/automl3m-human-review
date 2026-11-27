@@ -16,7 +16,7 @@ function markdown(s){
   }).join('');
 }
 function options(items,value){return '<option value="">Selecciona</option>'+items.map(([v,t])=>`<option value="${v}" ${String(value)===String(v)?'selected':''}>${t}</option>`).join('');}
-function fresh(id){return {schemaVersion:1,studyHash:study.bundleHash,participant:human,reportId:id,status:'draft',profile:{independent:false,expertise:''},factualCorrectness:undefined,usefulness:undefined,unsupportedClaims:'',unsupportedQuote:'',factChecklist:{},surrogateAttribution:'',notes:''};}
+function fresh(id){return {schemaVersion:1,studyHash:study.bundleHash,participant:human,reportId:id,status:'draft',profile:{independent:true,independenceSource:'coordinator_selection',expertise:''},factualCorrectness:undefined,usefulness:undefined,unsupportedClaims:'',unsupportedQuote:'',factChecklist:{},surrogateAttribution:'',notes:''};}
 function renderTasks(){
   const ids=study.assignments[human],done=ids.filter(id=>records[id]?.status==='complete').length;
   $('#identity').textContent=`Humano ${human.slice(-1)}`;$('#progress').textContent=`${done} de ${ids.length} completadas · ${ids.length-done} pendientes`;
@@ -26,7 +26,8 @@ function renderTasks(){
 function capture(){
   if(!active||!$('#ratingForm'))return;
   const f=new FormData($('#ratingForm')),r=records[active]||fresh(active),before=JSON.stringify(r);
-  r.profile={independent:f.get('independent')==='on',expertise:f.get('expertise')};
+  r.profile={...r.profile,independent:true,expertise:f.get('expertise')};
+  if(!r.profile.independenceSource&&r.status!=='complete')r.profile.independenceSource='coordinator_selection';
   for(const k of ['factualCorrectness','usefulness']){const v=f.get(k);r[k]=v==='na'?null:v?Number(v):undefined;}
   for(const k of ['unsupportedClaims','unsupportedQuote','surrogateAttribution','notes'])r[k]=f.get(k)||'';
   r.factChecklist=Object.fromEntries(['model','metricName','metricValue','validationContext'].map(k=>[k,f.get(k)||'']));
@@ -37,7 +38,7 @@ function openTask(id,skipCapture=false){
   if(!skipCapture)capture();active=id;store();renderTasks();const item=study.reports.find(r=>r.id===id),r=records[id]||fresh(id);
   const scores=[[1,'1'],[2,'2'],[3,'3'],[4,'4'],[5,'5'],['na','No evaluable']];const checks=[['correct','Correcto'],['incorrect','Incorrecto'],['absent','Ausente'],['cannot_verify','No verificable']];
   $('#task').innerHTML=`<p class="eyebrow">INFORME ${study.assignments[human].indexOf(id)+1} · ${escapeHtml(item.case.toUpperCase())}</p><h2>Lee, contrasta y valora</h2><div class="panels"><section><h3>Informe para evaluar</h3><article class="document">${markdown(item.report)}</article></section><section><h3>Evidencia de origen</h3><div class="document"><p class="limit">${escapeHtml(item.sourceLimitations)}</p><pre>${escapeHtml(item.evidence)}</pre></div></section></div>
-  <form id="ratingForm" class="rubric"><h3>Tu valoración</h3><div class="profile"><label><input type="checkbox" name="independent" ${r.profile.independent?'checked':''}>Confirmo que no soy autor/a ni participé en el desarrollo</label><label>Experiencia en aprendizaje automático<select name="expertise">${options([['none','Sin experiencia'],['basic','Básica'],['advanced','Avanzada']],r.profile.expertise)}</select></label></div>
+  <form id="ratingForm" class="rubric"><h3>Tu valoración</h3><div class="profile"><label>Experiencia en aprendizaje automático<select name="expertise">${options([['none','Sin experiencia'],['basic','Básica'],['advanced','Avanzada']],r.profile.expertise)}</select></label></div>
   <div class="fields"><label>Fidelidad factual · 1–5<select name="factualCorrectness">${options(scores,r.factualCorrectness===null?'na':r.factualCorrectness)}</select></label><label>Utilidad para comprender el resultado · 1–5<select name="usefulness">${options(scores,r.usefulness===null?'na':r.usefulness)}</select></label></div>
   <fieldset><legend>Comprobación de hechos</legend><div class="checks">${[['model','Modelo seleccionado'],['metricName','Nombre de la métrica'],['metricValue','Valor de la métrica'],['validationContext','Contexto de validación frente a test independiente']].map(([k,t])=>`<label>${t}<select name="${k}">${options(checks,r.factChecklist[k])}</select></label>`).join('')}</div></fieldset>
   <div class="fields"><label>¿Incluye afirmaciones sin apoyo en la evidencia?<select name="unsupportedClaims">${options([['no','No'],['yes','Sí'],['unclear','No está claro']],r.unsupportedClaims)}</select></label><label>¿Cómo presenta la explicación del árbol sustituto?<select name="surrogateAttribution">${options([['qualified','Como aproximación, sin afirmar causalidad'],['overclaimed','Exagera su fidelidad o implica causalidad'],['absent','No aparece'],['cannot_verify','No puedo verificarlo']],r.surrogateAttribution)}</select></label></div>
@@ -46,7 +47,7 @@ function openTask(id,skipCapture=false){
   $('#ratingForm').oninput=capture;$('#ratingForm').onchange=capture;$('#ratingForm').onsubmit=e=>{e.preventDefault();save('complete');};$('#saveDraft').onclick=()=>save('draft');
 }
 function validate(r){
-  if(!r.profile.independent||!r.profile.expertise)throw Error('Confirma independencia e indica tu experiencia.');
+  if(!r.profile.expertise)throw Error('Indica tu experiencia.');
   if(r.status==='draft')return;
   if([r.factualCorrectness,r.usefulness].some(v=>v===undefined)||!r.unsupportedClaims||!r.surrogateAttribution||Object.values(r.factChecklist).some(v=>!v))throw Error('Completa todas las opciones antes de finalizar.');
   if(r.unsupportedClaims==='yes'&&r.unsupportedQuote.trim().length<5)throw Error('Incluye un extracto y el motivo de la afirmación sin apoyo.');
