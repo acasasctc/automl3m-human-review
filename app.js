@@ -1,6 +1,6 @@
 /* Buildless GitHub Pages application. No third-party analytics or credentials. */
 'use strict';
-let study,human,code='',records={},shas={},active=null,dirty=false;
+let study,human,code='',records={},shas={},active=null,dirty=false,saveInFlight=false;
 const $=s=>document.querySelector(s),escapeHtml=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const say=s=>{$('#message').textContent=s;};
 const api=()=>String(window.REVIEW_CONFIG?.apiUrl||'').replace(/\/$/,'');
@@ -18,14 +18,14 @@ function markdown(s){
 function options(items,value){return '<option value="">Selecciona</option>'+items.map(([v,t])=>`<option value="${v}" ${String(value)===String(v)?'selected':''}>${t}</option>`).join('');}
 function fresh(id){return {schemaVersion:1,studyHash:study.bundleHash,participant:human,reportId:id,status:'draft',profile:{independent:true,independenceSource:'coordinator_selection',expertise:''},factualCorrectness:undefined,usefulness:undefined,unsupportedClaims:'',unsupportedQuote:'',factChecklist:{},surrogateAttribution:'',notes:''};}
 function renderTasks(){
-  const ids=study.assignments[human],done=ids.filter(id=>records[id]?.status==='complete').length;
+  const ids=study.assignments[human],done=ids.filter(id=>records[id]?.status==='complete'&&records[id]?.reportId===id).length;
   $('#identity').textContent=`Humano ${human.slice(-1)}`;$('#progress').textContent=`${done} de ${ids.length} completadas · ${ids.length-done} pendientes`;
   $('#tasks').innerHTML=ids.map((id,i)=>`<button data-task="${id}" class="${active===id?'active ':''}${records[id]?.status==='complete'?'complete':''}">Informe ${i+1}<small>${records[id]?.status==='complete'?'✓ Completado':records[id]?'Borrador guardado':'Pendiente'}</small></button>`).join('');
-  $('#tasks').querySelectorAll('button').forEach(b=>b.onclick=()=>openTask(b.dataset.task));
+  $('#tasks').querySelectorAll('button').forEach(b=>{b.disabled=saveInFlight;const r=records[b.dataset.task];if(r&&r.reportId!==b.dataset.task){b.classList.remove('complete');b.querySelector('small').textContent='Revisar identificación';}b.onclick=()=>openTask(b.dataset.task);});
 }
 function capture(){
-  if(!active||!$('#ratingForm'))return;
-  const f=new FormData($('#ratingForm')),r=records[active]||fresh(active),before=JSON.stringify(r);
+  if(saveInFlight||!active||!$('#ratingForm'))return;
+  const f=new FormData($('#ratingForm')),r=records[active]?.reportId===active?records[active]:fresh(active),before=JSON.stringify(r);
   r.profile={...r.profile,independent:true,expertise:f.get('expertise')};
   if(!r.profile.independenceSource&&r.status!=='complete')r.profile.independenceSource='coordinator_selection';
   for(const k of ['factualCorrectness','usefulness']){const v=f.get(k);r[k]=v==='na'?null:v?Number(v):undefined;}
@@ -35,7 +35,9 @@ function capture(){
   records[active]=r;store();renderTasks();
 }
 function openTask(id,skipCapture=false){
-  if(!skipCapture)capture();active=id;store();renderTasks();const item=study.reports.find(r=>r.id===id),r=records[id]||fresh(id);
+  if(saveInFlight)return;
+  if(!skipCapture)capture();active=id;store();renderTasks();const item=study.reports.find(r=>r.id===id),r=records[id]?.reportId===id?records[id]:fresh(id);
+  if(records[id]&&records[id].reportId!==id)say('Esta tarea tiene una identificación inconsistente. Revisa el informe y vuelve a introducir tu valoración. Conserva el respaldo anterior.');
   const scores=[[1,'1'],[2,'2'],[3,'3'],[4,'4'],[5,'5'],['na','No evaluable']];const checks=[['correct','Correcto'],['incorrect','Incorrecto'],['absent','Ausente'],['cannot_verify','No verificable']];
   $('#task').innerHTML=`<p class="eyebrow">INFORME ${study.assignments[human].indexOf(id)+1} · ${escapeHtml(item.case.toUpperCase())}</p><h2>Lee, contrasta y valora</h2><div class="panels"><section><h3>Informe para evaluar</h3><article class="document">${markdown(item.report)}</article></section><section><h3>Evidencia de origen</h3><div class="document"><p class="limit">${escapeHtml(item.sourceLimitations)}</p><pre>${escapeHtml(item.evidence)}</pre></div></section></div>
   <form id="ratingForm" class="rubric"><h3>Tu valoración</h3><div class="profile"><label>Experiencia en aprendizaje automático<select name="expertise">${options([['none','Sin experiencia'],['basic','Básica'],['advanced','Avanzada']],r.profile.expertise)}</select></label></div>
@@ -47,6 +49,7 @@ function openTask(id,skipCapture=false){
   $('#ratingForm').oninput=capture;$('#ratingForm').onchange=capture;$('#ratingForm').onsubmit=e=>{e.preventDefault();save('complete');};$('#saveDraft').onclick=()=>save('draft');
 }
 function validate(r){
+  if(r.reportId!==active||r.participant!==human||r.studyHash!==study.bundleHash)throw Error('La identificación de la valoración no coincide con el informe abierto.');
   if(!r.profile.expertise)throw Error('Indica tu experiencia.');
   if(r.status==='draft')return;
   if([r.factualCorrectness,r.usefulness].some(v=>v===undefined)||!r.unsupportedClaims||!r.surrogateAttribution||Object.values(r.factChecklist).some(v=>!v))throw Error('Completa todas las opciones antes de finalizar.');
@@ -58,11 +61,15 @@ async function request(path,method='GET',payload){
   const data=await response.json();if(!response.ok)throw Error(data.error||'Error del servidor');return data;
 }
 async function save(status){
-  capture();const r=records[active];r.status=status;
+  if(saveInFlight)return;
+  capture();const id=active,saveHuman=human,r=records[id];r.status=status;
   try{validate(r);store();renderTasks();if(!api()){say(status==='complete'?'Completado y guardado solo en este navegador. Descarga el respaldo JSON para entregarlo.':'Borrador guardado en este navegador. Configura el Worker para guardar en GitHub.');return;}
     if(!code)throw Error('Falta tu clave de acceso para guardar en el servidor.');
-    $('#saveDraft').disabled=true;const result=await request('/response','PUT',{...r,baseSha:shas[active]||null});records[active]=result.record;shas[active]=result.sha;dirty=false;store();renderTasks();$('#receipt').textContent='GitHub confirmó el guardado · commit '+result.commit.slice(0,10);say('Guardado remoto confirmado. Puedes continuar ahora o volver en otra sesión.');
-  }catch(e){r.status='draft';store();renderTasks();say(e.message+' Tu borrador local se conserva.');}finally{if($('#saveDraft'))$('#saveDraft').disabled=false;}
+    saveInFlight=true;renderTasks();document.querySelectorAll('#ratingForm input,#ratingForm select,#ratingForm textarea,#ratingForm button,#sync,#logout,#export,#import').forEach(e=>e.disabled=true);
+    const result=await request('/response','PUT',{...r,baseSha:shas[id]||null});
+    if(result.record.reportId!==id||result.record.participant!==saveHuman)throw Error('El servidor devolvió una identificación inesperada.');
+    if(human===saveHuman){records[id]=result.record;shas[id]=result.sha;dirty=false;store();renderTasks();if(active===id)$('#receipt').textContent='GitHub confirmó el guardado · commit '+result.commit.slice(0,10);say('Guardado remoto confirmado. Puedes continuar ahora o volver en otra sesión.');}
+  }catch(e){r.status='draft';store();renderTasks();say(e.message+' Tu borrador local se conserva.');}finally{saveInFlight=false;renderTasks();document.querySelectorAll('#ratingForm input,#ratingForm select,#ratingForm textarea,#ratingForm button,#sync,#logout,#export,#import').forEach(e=>e.disabled=false);}
 }
 async function sync(){
   if(!api()){say('Modo local: el Worker aún no está configurado.');return;}
