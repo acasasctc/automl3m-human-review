@@ -58,7 +58,7 @@ function validate(r){
 }
 async function request(path,method='GET',payload){
   const response=await fetch(api()+path+'?participant='+encodeURIComponent(human),{method,headers:{Authorization:'Bearer '+code,...(payload?{'Content-Type':'application/json'}:{})},body:payload?JSON.stringify(payload):undefined});
-  const data=await response.json();if(!response.ok)throw Error(data.error||'Error del servidor');return data;
+  const data=await response.json();if(!response.ok){const error=Error(data.error||'Error del servidor');error.status=response.status;error.code=data.code;throw error;}return data;
 }
 async function save(status){
   if(saveInFlight)return;
@@ -66,7 +66,18 @@ async function save(status){
   try{validate(r);store();renderTasks();if(!api()){say(status==='complete'?'Completado y guardado solo en este navegador. Descarga el respaldo JSON para entregarlo.':'Borrador guardado en este navegador. Configura el Worker para guardar en GitHub.');return;}
     if(!code)throw Error('Falta tu clave de acceso para guardar en el servidor.');
     saveInFlight=true;renderTasks();document.querySelectorAll('#ratingForm input,#ratingForm select,#ratingForm textarea,#ratingForm button,#sync,#logout,#export,#import').forEach(e=>e.disabled=true);
-    const result=await request('/response','PUT',{...r,baseSha:shas[id]||null});
+    let result;
+    try{result=await request('/response','PUT',{...r,baseSha:shas[id]||null});}
+    catch(error){
+      if(error.status!==409)throw error;
+      // A previous UI race could attach another report's SHA to a missing task.
+      // Only retry creation if a fresh server read confirms this task is absent.
+      const state=await request('/state');
+      if(state.studyHash!==study.bundleHash)throw Error('El servidor usa otra versión del estudio.');
+      if(state.records[id])throw error;
+      delete shas[id];store();
+      result=await request('/response','PUT',{...r,baseSha:null});
+    }
     if(result.record.reportId!==id||result.record.participant!==saveHuman)throw Error('El servidor devolvió una identificación inesperada.');
     if(human===saveHuman){records[id]=result.record;shas[id]=result.sha;dirty=false;store();renderTasks();if(active===id)$('#receipt').textContent='GitHub confirmó el guardado · commit '+result.commit.slice(0,10);say('Guardado remoto confirmado. Puedes continuar ahora o volver en otra sesión.');}
   }catch(e){r.status='draft';store();renderTasks();say(e.message+' Tu borrador local se conserva.');}finally{saveInFlight=false;renderTasks();document.querySelectorAll('#ratingForm input,#ratingForm select,#ratingForm textarea,#ratingForm button,#sync,#logout,#export,#import').forEach(e=>e.disabled=false);}
@@ -75,7 +86,7 @@ async function sync(){
   if(!api()){say('Modo local: el Worker aún no está configurado.');return;}
   if(dirty&&!confirm('Se recuperará la última versión del servidor. Descarga un respaldo si tienes cambios locales sin enviar. ¿Continuar?'))return;
   const state=await request('/state');if(state.studyHash!==study.bundleHash)throw Error('El servidor usa otra versión del estudio.');
-  for(const [id,v]of Object.entries(state.records)){records[id]=v.record;shas[id]=v.sha;}dirty=false;store();renderTasks();if(active)openTask(active,true);say('Progreso recuperado del repositorio privado.');
+  shas={};for(const [id,v]of Object.entries(state.records)){records[id]=v.record;shas[id]=v.sha;}dirty=false;store();renderTasks();if(active)openTask(active,true);say('Progreso recuperado del repositorio privado.');
 }
 $('#start').onclick=async()=>{
   const chosen=$('#participant').value;if(!chosen){say('Selecciona tu identificador estable.');return;}$('#task').innerHTML='';human=chosen;code=$('#accessCode').value.trim();
